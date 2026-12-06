@@ -114,7 +114,7 @@ check('VP8X image_height', 480, $c['image_height']);
  */
 $webp = parseWebP(webp(chunk('VP8X', $vp8x).chunk('EXIF', 'abc').chunk('VP8 ', $vp8)));
 check('odd chunk: count', 3, count($webp->ChunkList));
-check('odd chunk: EXIF', array('Header' => 'EXIF', 'TagSize' => 3), $webp->ChunkList[1]);
+check('odd chunk: EXIF', array('Header' => 'EXIF', 'TagSize' => 3, '_offset' => 30), $webp->ChunkList[1]);
 check('odd chunk: next header', 'VP8 ', $webp->ChunkList[2]['Header']);
 check('odd chunk: next width', 2000, $webp->ChunkList[2]['width']);
 
@@ -168,7 +168,7 @@ $webp = parseWebP(dataFile('lossy.webp'));
 check('lossy FileHeader', array('FourCC' => 'RIFF', 'Size' => 28, 'Signature' => 'WEBP'), $webp->FileHeader);
 check('lossy chunk', array('Header' => 'VP8 ', 'TagSize' => 15,
                            'key_frame' => 0, 'version' => 0, 'show_frame' => 1, 'first_part_size' => 5,
-                           'width' => 320, 'horizontal_scale' => 0, 'height' => 240, 'vertical_scale' => 0),
+                           'width' => 320, 'horizontal_scale' => 0, 'height' => 240, 'vertical_scale' => 0, '_offset' => 12),
       $webp->ChunkList[0]);
 check('lossy count', 1, count($webp->ChunkList));
 
@@ -176,7 +176,7 @@ check('lossy count', 1, count($webp->ChunkList));
 $webp = parseWebP(dataFile('lossless.webp'));
 check('lossless FileHeader Size', 20, $webp->FileHeader['Size']);
 check('lossless chunk', array('Header' => 'VP8L', 'TagSize' => 8, 'signature' => 0x2f,
-                              'image_width' => 64, 'image_height' => 32, 'alpha_is_used' => 1, 'version_number' => 0),
+                              'image_width' => 64, 'image_height' => 32, 'alpha_is_used' => 1, 'version_number' => 0, '_offset' => 12),
       $webp->ChunkList[0]);
 
 // alpha.webp: VP8X(L) + ALPH + VP8
@@ -200,8 +200,8 @@ check('meta VP8X flags', array(1, 0, 1, 1, 0), array($c['I'], $c['L'], $c['E'], 
 check('meta VP8X canvas', array(16777216, 1), array($c['image_width'], $c['image_height']));
 $c = $webp->ChunkList[2];
 check('meta VP8L max size', array(16384, 16384, 0), array($c['image_width'], $c['image_height'], $c['alpha_is_used']));
-check('meta ICCP', array('Header' => 'ICCP', 'TagSize' => 5), $webp->ChunkList[1]);
-check('meta unknown', array('Header' => 'ABCD', 'TagSize' => 0), $webp->ChunkList[5]);
+check('meta ICCP', array('Header' => 'ICCP', 'TagSize' => 5, '_offset' => 30), $webp->ChunkList[1]);
+check('meta unknown', array('Header' => 'ABCD', 'TagSize' => 0, '_offset' => 84), $webp->ChunkList[5]);
 
 // anim.webp: ANMF payload (frame header + VP8L) is not descended into
 $webp = parseWebP(dataFile('anim.webp'));
@@ -250,6 +250,33 @@ check('webpdump badsig warning', 1, preg_match('/warning: VP8L invalid signature
 check('webpdump badsig output', 1, preg_match('/ signature:0x2e image_width:8 image_height:8/', $out));
 list($status, $out, $err) = runPHP(array($root.'/sample/webpdump.php'));
 check('webpdump usage', array(1, 1), array($status, preg_match('/^Usage:/', $out)));
+
+/*
+ * -h: hexdump of the RIFF header and of each chunk (header, payload, pad byte)
+ */
+// hexdump lines (column header and 0x... rows) removed
+function stripHexdump($out) {
+    return preg_replace('/^(             0  1  2 .*|0x[0-9a-f]{8} .*)\n/m', '', $out);
+}
+$hexHeader = "             0  1  2  3  4  5  6  7   8  9  a  b  c  d  e  f  0123456789abcdef\n";
+foreach (array('lossy.webp', 'lossless.webp', 'alpha.webp', 'meta.webp', 'anim.webp') as $name) {
+    list($status, $out, $err) = runPHP(array($root.'/sample/webpdump.php', '-f', $dataDir.'/'.$name));
+    list($status, $hout, $err) = runPHP(array($root.'/sample/webpdump.php', '-h', '-f', $dataDir.'/'.$name));
+    check("webpdump -h $name status/stderr", array(0, ''), array($status, $err));
+    check("webpdump -h $name same dump without the hexdump", $out, stripHexdump($hout));
+    check("webpdump -h $name a hexdump per chunk and the header", count(parseWebP(dataFile($name))->ChunkList) + 1, substr_count($hout, $hexHeader));
+}
+list($status, $out, $err) = runPHP(array($root.'/sample/webpdump.php', '-h', '-f', $dataDir.'/lossy.webp'));
+check('webpdump -h lossy', "FourCC:RIFF Size:28 Signature:WEBP\n".$hexHeader
+      ."0x00000000  52 49 46 46 1c 00 00 00  57 45 42 50              RIFF    WEBP\n"
+      ."Header:VP8  TagSize:15\n    key_frame:0 version:0 show_frame:1 first_part_size:5\n    width:320 horizontal_scale:0 height:240 vertical_scale:0\n".$hexHeader
+      ."0x00000000                                       56 50 38 20              VP8 \n"
+      ."0x00000010  0f 00 00 00 b0 00 00 9d  01 2a 40 01 f0 00 11 22           *@    \"\n"
+      ."0x00000020  33 44 55 00                                       3DU \n", $out);
+ob_start();
+parseWebP(dataFile('meta.webp'))->dump(array('hexdump' => true));
+$out = ob_get_clean();
+check('dump hexdump meta: unknown empty chunk', 1, preg_match('/Header:ABCD TagSize:0\n\n'.preg_quote($hexHeader, '/').'0x00000050              41 42 43 44  00 00 00 00 /', $out));
 
 echo "passed: $passed, failed: $failed".PHP_EOL;
 exit($failed ? 1 : 0);

@@ -85,15 +85,24 @@ class IO_WebP {
         default:
             break;
         }
+        $chunk["_offset"] = $base_offset; // in the input, for -h and build
         $bit->setOffset($base_offset + 8 + $tagSize + ($tagSize & 1), 0);
         return $chunk;
     }
     
      function dump($opts) {
+         $hexdump = ! empty($opts['hexdump']);
+         if ($hexdump) {
+             $bit = new IO_Bit();
+             $bit->input($this->_webpdata);
+         }
          echo "FourCC:".$this->FileHeader["FourCC"];
          echo " Size:".$this->FileHeader["Size"];
          echo " Signature:".$this->FileHeader["Signature"];
          echo PHP_EOL;
+         if ($hexdump) {
+             $bit->hexdump(0, 12);
+         }
          foreach ($this->ChunkList as $chunk) {
              $Header = $chunk["Header"];
              echo "Header:".$Header." TagSize:".$chunk["TagSize"];
@@ -134,6 +143,19 @@ class IO_WebP {
                  break;
              }
              echo PHP_EOL;
+             if ($hexdump && isset($chunk["_offset"])) {
+                 // chunk header, payload and pad byte in the input
+                 $offset = $chunk["_offset"];
+                 $size = $this->getInputUI32LE($offset + 4);
+                 $length = min(8 + $size + ($size & 1), strlen($this->_webpdata) - $offset);
+                 $bit->hexdump($offset, $length);
+             }
          }
      }
+    function getInputUI32LE($offset) {
+        $bit = new IO_Bit();
+        $bit->input($this->_webpdata);
+        $bit->setOffset($offset, 0);
+        return $bit->getUI32LE();
+    }
 }
