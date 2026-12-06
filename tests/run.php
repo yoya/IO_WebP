@@ -40,10 +40,18 @@ function checkThrows($name, $func) {
 }
 
 // run a php script in a child process (same include_path, E_ALL), killed after $timeout seconds
-function runPHP($args, $timeout = 10) {
+function runPHP($args, $timeout = 10, $stdin = null) {
     $cmd = escapeshellarg(PHP_BINARY).' -d include_path='.escapeshellarg(get_include_path()).
          ' -d error_reporting=-1 -d display_errors=stderr '.join(' ', array_map('escapeshellarg', $args));
-    $proc = proc_open($cmd, array(1 => array('pipe', 'w'), 2 => array('pipe', 'w')), $pipes);
+    $desc = array(1 => array('pipe', 'w'), 2 => array('pipe', 'w'));
+    if (! is_null($stdin)) {
+        $desc[0] = array('pipe', 'r');
+    }
+    $proc = proc_open($cmd, $desc, $pipes);
+    if (! is_null($stdin)) {
+        fwrite($pipes[0], $stdin);
+        fclose($pipes[0]);
+    }
     stream_set_blocking($pipes[1], false);
     stream_set_blocking($pipes[2], false);
     $out = $err = '';
@@ -338,6 +346,19 @@ checkThrows('build chunk cut off', function () {
 checkThrows('build chunk shorter than its fields', function () {
     parseWebP(webp(chunk('VP8X', str_repeat("\0", 4)).chunk('ABCD', str_repeat("\0", 6))))->build();
 });
+
+/*
+ * sample/webprebuild.php
+ */
+list($status, $out, $err) = runPHP(array($root.'/sample/webprebuild.php'));
+check('webprebuild usage', array(1, 1), array($status, preg_match('/^Usage:/', $out)));
+list($status, $out, $err) = runPHP(array($root.'/sample/webprebuild.php', '-f', $dataDir.'/anim.webp'));
+check('webprebuild status/stderr', array(0, ''), array($status, $err));
+check('webprebuild output', md5(dataFile('anim.webp')), md5($out));
+list($status, $out, $err) = runPHP(array($root.'/sample/webprebuild.php', '-f', '-'), 10, dataFile('alpha.webp'));
+check('webprebuild stdin output', md5(dataFile('alpha.webp')), md5($out));
+list($status, $out, $err) = runPHP(array($root.'/sample/webprebuild.php', '-f', $dataDir.'/truncated.webp'));
+check('webprebuild truncated', array(1, '', "getUI16LE: 27 < 26 + 2\n"), array($status, $out, $err));
 
 echo "passed: $passed, failed: $failed".PHP_EOL;
 exit($failed ? 1 : 0);
