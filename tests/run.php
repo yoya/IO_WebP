@@ -278,5 +278,66 @@ parseWebP(dataFile('meta.webp'))->dump(array('hexdump' => true));
 $out = ob_get_clean();
 check('dump hexdump meta: unknown empty chunk', 1, preg_match('/Header:ABCD TagSize:0\n\n'.preg_quote($hexHeader, '/').'0x00000050              41 42 43 44  00 00 00 00 /', $out));
 
+/*
+ * build: round trip of the data files
+ */
+foreach (array('lossy.webp', 'lossless.webp', 'alpha.webp', 'meta.webp', 'anim.webp') as $name) {
+    check("build $name round trip", md5(dataFile($name)), md5(parseWebP(dataFile($name))->build()));
+}
+list($status, $out, $err) = runPHP(array('-r', 'require "IO/WebP.php"; $w = new IO_WebP(); $d = file_get_contents($argv[1]); $w->parse($d); echo ($w->build() === $d) ? "same" : "differ";', $dataDir.'/badsig.webp'));
+check('build badsig.webp round trip', 'same', $out);
+// a non-zero pad byte is kept
+$data = webp(chunk('VP8X', chr(0x08)."\0\0\0".str_repeat("\0", 6)).'EXIF'.pack('V', 3).'abcX'.chunk('VP8L', vp8l(0x2f, 8, 8, 0, 0)));
+check('build non-zero pad byte round trip', bin2hex($data), bin2hex(parseWebP($data)->build()));
+
+/*
+ * build: edited fields, RIFF Size and TagSize recomputed
+ */
+$webp = parseWebP(dataFile('meta.webp'));
+$webp->ChunkList[0]['E'] = 0;      // VP8X: no Exif
+$webp->ChunkList[0]['image_width'] = 300;
+$webp->ChunkList[2]['image_height'] = 200; // VP8L
+unset($webp->ChunkList[3]);        // EXIF (odd size + pad: 12 bytes)
+$webp->ChunkList[4]['TagSize'] = 99; // ignored, recomputed
+$out = $webp->build();
+check('build edited: RIFF Size', array(1 => strlen(dataFile('meta.webp')) - 12 - 8), unpack('V', substr($out, 4, 4)));
+$webp2 = parseWebP($out);
+check('build edited: headers', array('VP8X:10', 'ICCP:5', 'VP8L:8', 'XMP :4', 'ABCD:0'), headers($webp2));
+check('build edited: RIFF Size parsed', strlen($out) - 8, $webp2->FileHeader['Size']);
+$c = $webp2->ChunkList[0];
+check('build edited: VP8X', array(1, 0, 0, 1, 0, 300, 1), array($c['I'], $c['L'], $c['E'], $c['X'], $c['A'], $c['image_width'], $c['image_height']));
+$c = $webp2->ChunkList[2];
+check('build edited: VP8L', array(0x2f, 16384, 200, 0, 0), array($c['signature'], $c['image_width'], $c['image_height'], $c['alpha_is_used'], $c['version_number']));
+check('build edited: XMP payload', 'XMP '.pack('V', 4).'<x/>', substr($out, -12 - 8, 12));
+// lossy.webp to extended: a new VP8X chunk built from its fields
+$webp = parseWebP(dataFile('lossy.webp'));
+array_unshift($webp->ChunkList, array('Header' => 'VP8X', 'Rsv' => 0, 'I' => 0, 'L' => 0, 'E' => 0, 'X' => 0, 'A' => 0, 'R' => 0,
+                                      'Reserved' => 0, 'image_width' => 320, 'image_height' => 240));
+$webp->ChunkList[1]['vertical_scale'] = 2;
+$out = $webp->build();
+$webp2 = parseWebP($out);
+check('build new VP8X: headers', array('VP8X:10', 'VP8 :15'), headers($webp2));
+check('build new VP8X: RIFF Size', 28 + 18, $webp2->FileHeader['Size']);
+check('build new VP8X: VP8 scale, payload', array(320, 240, 2, "\x11\x22\x33\x44\x55\0"),
+      array($webp2->ChunkList[1]['width'], $webp2->ChunkList[1]['height'], $webp2->ChunkList[1]['vertical_scale'], substr($out, -6)));
+// what build can not carry over: an exception
+checkThrows('build chunk without payload', function () {
+    $webp = parseWebP(dataFile('lossy.webp'));
+    $webp->ChunkList[] = array('Header' => 'EXIF', 'TagSize' => 3);
+    $webp->build();
+});
+checkThrows('build bad Header', function () {
+    $webp = parseWebP(dataFile('lossy.webp'));
+    $webp->ChunkList[0]['Header'] = 'VP8';
+    $webp->build();
+});
+checkThrows('build chunk cut off', function () {
+    // the last chunk claims more than the input has (parse reads only its header fields)
+    parseWebP(substr(dataFile('lossless.webp'), 0, -2))->build();
+});
+checkThrows('build chunk shorter than its fields', function () {
+    parseWebP(webp(chunk('VP8X', str_repeat("\0", 4)).chunk('ABCD', str_repeat("\0", 6))))->build();
+});
+
 echo "passed: $passed, failed: $failed".PHP_EOL;
 exit($failed ? 1 : 0);
