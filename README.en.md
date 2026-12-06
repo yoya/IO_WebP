@@ -5,7 +5,7 @@ Japanese version: [README.md](README.md)
 
 This is a library for interpreting and dumping the chunk structure of the WebP (RIFF container) binary. It requires IO_Bit.
 It lists the chunks and reads the header values of VP8 (lossy), VP8L (lossless), VP8X (extended) and ALPH (alpha).
-It does not decode images or write WebP (no build).
+It can also build the WebP again from what was read (build). It does not decode images.
 Not limited in use, free to copy and modify by MIT license.
 Please contact me if it doesn't work in your environment or you want new features.
 
@@ -44,6 +44,14 @@ Header:VP8  TagSize:742
     width:640 horizontal_scale:0 height:480 vertical_scale:0
 ```
 
+With `-h`, the original bytes of the RIFF header and of each chunk (chunk header, payload and padding) are printed as a hex dump after their information.
+
+- webprebuild.php (builds the WebP again from what was read and writes it to standard output; `-f -` reads standard input)
+
+```
+% php vendor/yoya/io_webp/sample/webprebuild.php -f input.webp > output.webp
+```
+
 - From PHP
 
 ```php
@@ -62,22 +70,28 @@ echo $vp8x['image_width'], 'x', $vp8x['image_height'], ' alpha:', $vp8x['L'], PH
 
 | Class | Role |
 |---|---|
-| `IO_WebP` | The whole WebP. `parse` / `dump` |
+| `IO_WebP` | The whole WebP. `parse` / `dump` / `build` |
 | `IO_Bit` (separate package) | Byte- and bit-level reading and writing |
 
 - `parse()` stores the RIFF header in `FileHeader` (`FourCC`, `Size`, `Signature`) and lists the chunks in `ChunkList`.
-  Each chunk has `Header` (FourCC) and `TagSize`, and the following types also have their header values. The chunk payload bytes are not kept.
+  Each chunk has `Header` (FourCC) and `TagSize`, and the following types also have their header values. The chunk payload bytes are not kept; `_offset` (the position of the chunk in the input) is.
   - `VP8 `: `key_frame` (the frame type bit as is; 0 is a key frame) `version` `show_frame` `first_part_size` `width` `height` `horizontal_scale` `vertical_scale`
   - `VP8L`: `signature` (0x2f; a warning is printed to STDERR otherwise) `image_width` `image_height` `alpha_is_used` `version_number`
   - `VP8X`: flags `I` (ICC) `L` (alpha) `E` (Exif) `X` (XMP) `A` (animation), and the canvas `image_width` `image_height`
   - `ALPH`: `P` (preprocessing) `F` (filtering) `C` (compression)
 - The 1-byte padding after an odd-sized chunk is skipped.
-- Other chunks (ICCP, EXIF, XMP, ANIM, ANMF, etc.) have only `Header` and `TagSize`.
+- Other chunks (ICCP, EXIF, XMP, ANIM, ANMF, etc.) have only `Header` and `TagSize` (and `_offset`).
+- `build()` builds a WebP from `FileHeader` and `ChunkList` and returns it as a string.
+  - For VP8 / VP8L / VP8X / ALPH the header is written from the values above, and the rest of the payload (and the VP8 start code) is copied from the original input (at `_offset`). Other chunks are copied as they are.
+  - The RIFF header `Size` and the chunk sizes are recomputed from what is written (`TagSize` is not used). The padding of an odd-sized chunk keeps its original value (even when not 0), otherwise 0.
+  - Of the chunks without `_offset` (added ones), only VP8X, whose content is all in its values, can be written.
+  - For what cannot be written back (a chunk other than VP8X without `_offset`, a chunk cut off in the input, a chunk shorter than its header values, a `Header` not of 4 bytes) it throws an Exception.
 
 # Known limitations
 
 - The chunks inside ANMF (animation frames) are not parsed.
-- `-h` of `webpdump.php` does nothing (`dump()` ignores its options).
+- `build()` cannot change values of the chunks inside ANMF (its payload is copied from the original input).
+- With 4 to 7 bytes left after the last chunk `parse()` throws an exception. Fewer than 4 bytes left are not written by `build()`.
 
 # Test
 
